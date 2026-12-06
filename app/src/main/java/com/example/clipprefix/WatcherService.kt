@@ -3,7 +3,11 @@ package com.example.clipprefix
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
 import android.media.MediaScannerConnection
@@ -35,7 +39,7 @@ class WatcherService : Service() {
     private val observer = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
             handler.removeCallbacks(scanTask)
-            handler.postDelayed(scanTask, 1500)
+            handler.postDelayed(scanTask, 1000)
         }
     }
 
@@ -43,16 +47,7 @@ class WatcherService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("watch", "Watcher", NotificationManager.IMPORTANCE_MIN)
-        )
-        val n = Notification.Builder(this, "watch")
-            .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle("Clip Prefix chalche")
-            .setContentText("Notun screenshot/recording er naam e prefix boshbe")
-            .build()
-        startForeground(1, n)
+        startForeground(1, buildNotification(this))
 
         contentResolver.registerContentObserver(imgUri, true, observer)
         contentResolver.registerContentObserver(vidUri, true, observer)
@@ -66,6 +61,31 @@ class WatcherService : Service() {
         handler.removeCallbacks(scanTask)
         worker.shutdown()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL = "watch2"
+
+        /** Notification tap korlei clipboard theke prefix set hoy. */
+        fun buildNotification(ctx: Context): Notification {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Watcher", NotificationManager.IMPORTANCE_LOW)
+            )
+            val pi = PendingIntent.getActivity(
+                ctx, 0,
+                Intent(ctx, ClipCaptureActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val prefix = Prefs.getPrefix(ctx)
+            return Notification.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_tile)
+                .setContentTitle("Prefix: " + if (prefix.isEmpty()) "(none)" else prefix)
+                .setContentText("Tap koro: clipboard er text prefix hishebe set hobe")
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .build()
+        }
     }
 
     // ---- logic ----
@@ -104,7 +124,7 @@ class WatcherService : Service() {
     @Suppress("DEPRECATION")
     private fun process(uri: Uri, lastId: Long): Long {
         var maxSeen = lastId
-        val found = ArrayList<String>()
+        val found = ArrayList<Pair<Long, String>>()
         contentResolver.query(
             uri,
             arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATA),
@@ -115,14 +135,14 @@ class WatcherService : Service() {
             while (c.moveToNext()) {
                 val id = c.getLong(0)
                 if (id > maxSeen) maxSeen = id
-                c.getString(1)?.let { found.add(it) }
+                c.getString(1)?.let { found.add(id to it) }
             }
         }
-        for (p in found) handle(p)
+        for ((id, p) in found) handle(uri, id, p)
         return maxSeen
     }
 
-    private fun handle(path: String) {
+    private fun handle(collection: Uri, id: Long, path: String) {
         val lower = path.lowercase()
         if (!(lower.contains("/screenshots/") || lower.contains("screenrecord"))) return
         if (path in renamed) return
@@ -136,12 +156,33 @@ class WatcherService : Service() {
 
         waitStable(f)
 
-        val dest = File(f.parentFile, "$prefix - ${f.name}")
+        val newName = "$prefix - ${f.name}"
+        val dest = File(f.parentFile, newName)
         if (dest.exists()) return
-        if (f.renameTo(dest)) {
+
+        // 1) Prefered: MediaStore er nijer entry te naam bodlano (Gallery shathe shathe update pay)
+        var ok = false
+        try {
+            val itemUri = ContentUris.withAppendedId(collection, id)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+            }
+            ok = contentResolver.update(itemUri, values, null, null) > 0 && dest.exists()
+        } catch (e: Exception) {
+            Log.w(tag, "MediaStore rename failed, fallback to file rename", e)
+        }
+
+        // 2) Fallback: direct file rename + scan
+        if (!ok && f.exists()) {
+            ok = f.renameTo(dest)
+            if (ok) MediaScannerConnection.scanFile(this, arrayOf(f.path, dest.path), null, null)
+        } else if (ok) {
+            MediaScannerConnection.scanFile(this, arrayOf(dest.path), null, null)
+        }
+
+        if (ok) {
             renamed.add(dest.path)
-            MediaScannerConnection.scanFile(this, arrayOf(f.path, dest.path), null, null)
-            Log.i(tag, "renamed -> ${dest.name}")
+            Log.i(tag, "renamed -> $newName")
         } else {
             Log.w(tag, "rename failed: $path (All files access on ache?)")
         }
