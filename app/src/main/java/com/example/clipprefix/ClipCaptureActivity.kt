@@ -33,6 +33,10 @@ class ClipCaptureActivity : Activity() {
             Toast.makeText(this, "Clipboard e kono text nei", Toast.LENGTH_SHORT).show()
         } else {
             Prefs.setPrefix(this, clean)
+            if (Prefs.isEnabled(this)) {
+                getSystemService(android.app.NotificationManager::class.java)
+                    .notify(1, WatcherService.buildNotification(this))
+            }
             Toast.makeText(this, "Prefix set: $clean", Toast.LENGTH_SHORT).show()
         }
         finish()
